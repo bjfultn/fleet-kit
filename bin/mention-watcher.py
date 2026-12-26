@@ -501,6 +501,49 @@ def log(msg: str):
     print(f"[{ts}] {msg}", flush=True)
 
 
+# Bot-managed role id -> bot id. Discord gives every bot a role with the bot's
+# own name, and the tag picker offers both, so people tag the role by mistake.
+BOT_ROLES: dict[str, str] = {}
+_bot_roles_tried = float("-inf")
+BOT_ROLES_RETRY = 60
+
+
+def load_bot_roles() -> None:
+    """Fill BOT_ROLES from the server the watched channels belong to.
+
+    Called at startup, and again (at most once a minute) when a message tags a
+    role we do not know, which covers a failed first load and a bot added since.
+    A failed read keeps what is already known.
+    """
+    global _bot_roles_tried
+    _bot_roles_tried = time.monotonic()
+    roles = None
+    try:
+        for channel_id in CHANNELS:  # a fleet lives in one server; any channel names it
+            channel = discord_get(f"/channels/{channel_id}")
+            if isinstance(channel, dict) and channel.get("guild_id"):
+                roles = discord_get(f"/guilds/{channel['guild_id']}/roles")
+                break
+    except Exception as e:  # e.g. an HTML error page; must not cost the message its direct tags
+        log(f"  role read failed: {type(e).__name__}")
+    if not isinstance(roles, list):
+        log("  could not read the server's roles; role tags wake nobody until that works")
+        return
+    for role in roles:
+        bot_id = (role.get("tags") or {}).get("bot_id")
+        if bot_id:
+            BOT_ROLES[role["id"]] = bot_id
+
+
+def role_tagged_bots(message: dict) -> set[str]:
+    """Bot ids whose own role is tagged. Ordinary roles match nobody."""
+    roles = message.get("mention_roles") or []
+    if (any(r not in BOT_ROLES for r in roles)
+            and time.monotonic() - _bot_roles_tried >= BOT_ROLES_RETRY):
+        load_bot_roles()
+    return {BOT_ROLES[r] for r in roles if r in BOT_ROLES}
+
+
 def extract_mentioned_agents(message: dict) -> set[str]:
     """Return set of tmux window names for agents mentioned in this message."""
     targets = set()
@@ -522,6 +565,11 @@ def extract_mentioned_agents(message: dict) -> set[str]:
         mention_id = mention.get("id", "")
         if mention_id in AGENTS:
             targets.add(AGENTS[mention_id])
+
+    # A tag of an agent's own role means the agent.
+    for bot_id in role_tagged_bots(message):
+        if bot_id in AGENTS:
+            targets.add(AGENTS[bot_id])
 
     # Don't wake the sender if it's an agent
     if author_id in AGENTS:
@@ -601,7 +649,7 @@ def poll():
                 if not targets:
                     # A message that tagged SOMETHING and woke nobody is the
                     # single most common "why is my agent asleep" case, and it
-                    # used to leave no trace at all: a role mention, or a
+                    # used to leave no trace at all: a role that is no agent's, or a
                     # bot_id in a config that does not match the account the
                     # agent actually runs as, both land here and `continue`
                     # silently. That is a monitor that cannot tell "nothing
@@ -618,7 +666,7 @@ def poll():
                         if unmatched:
                             detail.append(f"users {unmatched}")
                         if roles:
-                            detail.append(f"roles {roles} (role tags never wake anyone)")
+                            detail.append(f"roles {roles} (not the role of an agent woken here)")
                         log(f"  mention woke nobody: {', '.join(detail)}")
                     continue
 
@@ -667,6 +715,8 @@ def main():
     log(f"Poll interval: {POLL_INTERVAL}s")
 
     seed_last_seen()
+    load_bot_roles()
+    log(f"Role tags: {sum(b in AGENTS for b in BOT_ROLES.values())} of {len(AGENTS)} agents have a role that wakes them")
     log("Ready")
     heartbeat(force=True)
 

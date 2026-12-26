@@ -1,4 +1,4 @@
-"""Startup seeding in bin/mention-watcher.py.
+"""Startup seeding and role tags in bin/mention-watcher.py.
 
 The watcher imports with side effects (fleet.json, agent configs, certifi), so
 each test builds a throwaway fleet, imports a fresh copy of the module against
@@ -70,7 +70,7 @@ class FakeDiscord:
         return list(reversed(page))  # Discord answers newest-first
 
 
-class SeedTests(unittest.TestCase):
+class WatcherCase(unittest.TestCase):
     def setUp(self):
         try:
             import certifi  # noqa: F401  the watcher refuses to import without it
@@ -116,6 +116,8 @@ class SeedTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+
+class SeedTests(WatcherCase):
     def test_old_mentions_are_not_replayed_when_the_seed_fails(self):
         self.discord.post(ADA_CHANNEL, mention(snowflake(time.time() - 3600), "old"))
         self.discord.up = False
@@ -160,6 +162,80 @@ class SeedTests(unittest.TestCase):
         self.discord.up = False
         self.mw.seed_last_seen()
         self.assertEqual(set(self.mw.last_seen), set(self.mw.CHANNELS))
+
+
+GUILD = "500000000000000001"
+ADA_ROLE = "600000000000000001"
+PLAIN_ROLE = "600000000000000002"
+STRANGER_ROLE = "600000000000000003"
+
+
+def role_mention(msg_id: str, *roles: str, author: str = "300000000000000001") -> dict:
+    return {**mention(msg_id), "mentions": [], "mention_roles": list(roles),
+            "author": {"id": author, "username": "someone"}}
+
+
+class RoleTagTests(WatcherCase):
+    """Discord offers each bot's own role next to the bot when you type @."""
+
+    def setUp(self):
+        super().setUp()
+        self.role_reads = 0
+        history = self.discord.get
+
+        def get(path):
+            if self.discord.up and path == f"/guilds/{GUILD}/roles":
+                self.role_reads += 1
+                return [{"id": GUILD, "name": "@everyone"},
+                        {"id": PLAIN_ROLE, "name": "Family", "tags": {}},
+                        {"id": STRANGER_ROLE, "name": "Other", "tags": {"bot_id": "9"}},
+                        {"id": ADA_ROLE, "name": "Ada", "tags": {"bot_id": ADA_BOT}}]
+            if self.discord.up and path.startswith("/channels/") and "/messages" not in path:
+                return {"id": path.split("/")[2], "guild_id": GUILD}
+            return history(path)
+        patcher = mock.patch.object(self.mw, "discord_get", get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def targets(self, *roles, **kw):
+        return self.mw.extract_mentioned_agents(role_mention("1", *roles, **kw))
+
+    def test_an_agents_own_role_wakes_it(self):
+        self.mw.seed_last_seen()
+        self.mw.load_bot_roles()
+        new_id = snowflake(time.time() + 2)
+        self.discord.post(GENERAL, role_mention(new_id, ADA_ROLE))
+        self.mw.poll()
+        self.assertEqual(self.woken, [new_id])
+
+    def test_other_roles_wake_nobody(self):
+        self.mw.load_bot_roles()
+        self.assertEqual(self.targets(PLAIN_ROLE, STRANGER_ROLE), set())
+
+    def test_an_agent_tagging_its_own_role_does_not_wake_itself(self):
+        self.mw.load_bot_roles()
+        self.assertEqual(self.targets(ADA_ROLE, author=ADA_BOT), set())
+
+    def test_a_failed_load_recovers_without_a_restart(self):
+        self.discord.up = False
+        self.mw.load_bot_roles()
+        self.discord.up = True
+        self.assertEqual(self.targets(ADA_ROLE), set())  # too soon to ask again
+        self.mw._bot_roles_tried -= self.mw.BOT_ROLES_RETRY
+        self.assertEqual(self.targets(ADA_ROLE), {"ada"})
+
+    def test_a_broken_role_read_does_not_cost_the_direct_tag(self):
+        def broken(path):
+            raise ValueError("not JSON")
+        both = {**mention("1"), "mention_roles": [ADA_ROLE]}
+        with mock.patch.object(self.mw, "discord_get", broken):
+            self.assertEqual(self.mw.extract_mentioned_agents(both), {"ada"})
+
+    def test_an_unknown_role_does_not_ask_discord_every_time(self):
+        self.mw.load_bot_roles()
+        for _ in range(5):
+            self.targets(PLAIN_ROLE)
+        self.assertEqual(self.role_reads, 1)
 
 
 if __name__ == "__main__":
