@@ -224,6 +224,13 @@ class RoleTagTests(WatcherCase):
         self.mw._bot_roles_tried -= self.mw.BOT_ROLES_RETRY
         self.assertEqual(self.targets(ADA_ROLE), {"ada"})
 
+    def test_a_broken_role_read_does_not_cost_the_direct_tag(self):
+        def broken(path):
+            raise ValueError("not JSON")
+        both = {**mention("1"), "mention_roles": [ADA_ROLE]}
+        with mock.patch.object(self.mw, "discord_get", broken):
+            self.assertEqual(self.mw.extract_mentioned_agents(both), {"ada"})
+
     def test_an_unknown_role_does_not_ask_discord_every_time(self):
         self.mw.load_bot_roles()
         for _ in range(5):

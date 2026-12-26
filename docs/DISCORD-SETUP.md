@@ -128,5 +128,5 @@ Tag one agent from another. If nothing wakes:
    in `groups`, or none at all, which usually means it is in the wrong
    directory.
 5. Was it a role mention? A tag of the agent's own bot role wakes it, the same
-   as tagging the bot. Any other role wakes nobody, and a Grok Bot agent
-   answers only to a direct tag.
+   as tagging the bot. The watcher ignores every other role, and a Grok
+   Bot agent answers only to a direct tag.

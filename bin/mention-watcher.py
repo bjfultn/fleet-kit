@@ -517,13 +517,15 @@ def load_bot_roles() -> None:
     """
     global _bot_roles_tried
     _bot_roles_tried = time.monotonic()
-    guild_id = None
-    for channel_id in CHANNELS:  # a fleet lives in one server; any channel names it
-        channel = discord_get(f"/channels/{channel_id}")
-        if isinstance(channel, dict) and channel.get("guild_id"):
-            guild_id = channel["guild_id"]
-            break
-    roles = discord_get(f"/guilds/{guild_id}/roles") if guild_id else None
+    roles = None
+    try:
+        for channel_id in CHANNELS:  # a fleet lives in one server; any channel names it
+            channel = discord_get(f"/channels/{channel_id}")
+            if isinstance(channel, dict) and channel.get("guild_id"):
+                roles = discord_get(f"/guilds/{channel['guild_id']}/roles")
+                break
+    except Exception as e:  # e.g. an HTML error page; must not cost the message its direct tags
+        log(f"  role read failed: {type(e).__name__}")
     if not isinstance(roles, list):
         log("  could not read the server's roles; role tags wake nobody until that works")
         return
